@@ -1,10 +1,13 @@
-pandas>=2.0
-numpy>=1.24
-scipy>=1.10
-requests>=2.31
-lxml>=4.9
-beautifulsoup4>=4.12
-pyarrow>=14.0
-matplotlib>=3.7
-statsmodels>=0.14
-pytest>=7.0
+# Pinned to the versions the model was built and validated with (Nov 2026).
+# pandas 3.x changed datetime/map semantics and broke CI; bump deliberately
+# after running the test suite and a full pipeline locally.
+pandas==2.3.3
+numpy==2.0.2
+scipy==1.13.1
+requests==2.32.5
+lxml==5.3.0
+beautifulsoup4==4.12.3
+pyarrow==21.0.0
+matplotlib==3.9.4
+statsmodels==0.14.6
+pytest==8.4.2

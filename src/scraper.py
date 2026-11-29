@@ -420,12 +420,13 @@ def update_archive(scraped: pd.DataFrame, today: pd.Timestamp,
     new = scraped.copy()
     new["sample_size"] = new["sample_size"].astype("Int64")
     new["last_seen"] = today
-    prior_first = arch.set_index("poll_id")["first_seen"] if len(arch) else pd.Series(dtype="datetime64[ns]")
-    is_new = ~new["poll_id"].isin(arch["poll_id"]) if len(arch) else pd.Series(True, index=new.index)
-    # Keep the archived first_seen (possibly unknown/NaN for polls that were
+    prior_first = dict(zip(arch["poll_id"], pd.to_datetime(arch["first_seen"]))) if len(arch) else {}
+    is_new = ~new["poll_id"].isin(prior_first.keys())
+    # Keep the archived first_seen (possibly unknown/NaT for polls that were
     # already on the page when the archive was created). Only polls seen for
     # the first time in this scrape get today's date.
-    new["first_seen"] = pd.to_datetime(new["poll_id"].map(prior_first))
+    new["first_seen"] = pd.to_datetime(pd.Series([prior_first.get(i, pd.NaT) for i in new["poll_id"]],
+                                                 index=new.index, dtype="object"))
     if not first_seen_unknown:
         new.loc[is_new, "first_seen"] = today
     kept = arch[~arch["poll_id"].isin(new["poll_id"])]
