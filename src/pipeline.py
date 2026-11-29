@@ -1,168 +1,125 @@
 """
 pipeline.py
 -----------
-Main pipeline orchestrator. Runs the full sequence:
-  1. Scrape polls
-  2. Run Kalman aggregator
-  3. (If BES + census available) Run MRP poststratification
-  4. (If results file available) Run ML swing model
-  5. (If constituency shares available) Run Monte Carlo seat projections
-  6. Generate all outputs
+Weekly pipeline:
 
-Designed to be idempotent — skips steps that have already run today,
-respects cached states, and only reruns expensive steps when inputs change.
+  1. scrape Wikipedia polls (always fresh unless --offline) + archive
+  2. Kalman/EM poll aggregator
+  3. MRP baseline (poststratify the stored model; refit only with --refit-mrp)
+  4. proportional-swing baseline
+  5. Monte Carlo seat projections (both baselines)
+  6. append this week to history/seat_history.json (tracked in git)
+  7. write website artefacts, then validate them
 
-Run as a module:  python -m src.pipeline [--full]
-  --full: force refit of all models from scratch (use monthly)
-  default: incremental update only (use weekly / daily)
+Any failure raises and the process exits non-zero, so CI never publishes a
+partial or stale bundle. (The previous version caught every exception,
+logged a warning and published whatever was left.)
+
+Run:  python -m src.pipeline [--offline] [--refit-mrp]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
-import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import pandas as pd
+
 logger = logging.getLogger(__name__)
 
-DATA_DIR = Path(__file__).parent.parent / "data"
-PROCESSED_DIR = DATA_DIR / "processed"
+ROOT = Path(__file__).parent.parent
+HISTORY_PATH = ROOT / "history" / "seat_history.json"
 
 
-def run(full: bool = False) -> None:
+def iso_week(d: date) -> str:
+    y, w, _ = d.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def history_entry(proj: dict, state, as_of: date, backfilled: bool, model_version: str) -> dict:
+    from src.aggregator import current_estimates
+    nat = current_estimates(state)
+    entry = {
+        "week": iso_week(as_of),
+        "as_of": as_of.isoformat(),
+        "last_poll_date": state.last_poll_date,
+        "n_polls": state.n_polls,
+        "national": {p: v["mean"] for p, v in nat.items()},
+        "backfilled": backfilled,
+        "model_version": model_version,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    for model, sp in proj["seat_projections"].items():
+        entry[model] = {p: v["mean"] for p, v in sp.items()}
+        entry[f"{model}_ci"] = {p: [v["lo90"], v["hi90"]] for p, v in sp.items()}
+    return entry
+
+
+def load_history() -> list[dict]:
+    if HISTORY_PATH.exists():
+        return json.loads(HISTORY_PATH.read_text())
+    return []
+
+
+def save_history_entry(entry: dict) -> list[dict]:
+    hist = {e["week"]: e for e in load_history()}
+    hist[entry["week"]] = entry
+    out = sorted(hist.values(), key=lambda e: e["week"])
+    HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_PATH.write_text(json.dumps(out, indent=1))
+    return out
+
+
+def model_version() -> str:
+    from src.mrp import load_model
+    from src.swing_model import MODEL_VERSION as SWING_V
+    return f"{load_model()['version']}+{SWING_V}"
+
+
+def run(offline: bool = False, refit_mrp: bool = False, n_draws: int | None = None) -> dict:
+    from src import mrp, swing_model
+    from src.aggregator import aggregate
+    from src.generate_outputs import generate, validate_outputs
     from src.scraper import scrape
-    from src.aggregator import aggregate, current_estimates, load_state
-    from src.generate_outputs import generate
+    from src.seat_projector import N_DRAWS, project
 
-    # ── Step 1: Scrape ───────────────────────────────────────────────────────
-    logger.info("=" * 60)
-    logger.info("Step 1: Scraping polls …")
-    df = scrape(force_refresh=full)
-    logger.info("  %d polls loaded.", len(df))
+    today = date.today()
+    logger.info("Step 1: scrape polls")
+    scrape(offline=offline)
 
-    # ── Step 2: Aggregator ───────────────────────────────────────────────────
-    logger.info("Step 2: Running Kalman aggregator …")
-    state = aggregate(force_full=full)
-    estimates = current_estimates(state)
+    logger.info("Step 2: aggregate")
+    state = aggregate(as_of=today)
 
-    # ── Step 3: MRP poststratification (optional — requires BES) ─────────────
-    mrp_available = False
-    bes_path = DATA_DIR / "bes_2024.csv"
-    census_path = DATA_DIR / "census_2021.csv"
-    coeff_path = DATA_DIR / "mrp_coefficients.pkl"
-    mrp_shares_path = PROCESSED_DIR / "mrp_shares.parquet"
+    logger.info("Step 3: MRP baseline")
+    if refit_mrp:
+        mrp.fit()
+    mrp_base = mrp.poststratify()
 
-    if bes_path.exists() and census_path.exists():
-        logger.info("Step 3: Running MRP poststratification …")
-        try:
-            from src.mrp import poststratify
-            poststratify(estimates, force_refit=(full and coeff_path.exists()))
-            mrp_available = True
-        except Exception as exc:
-            logger.warning("MRP failed: %s — continuing without seat projections.", exc)
-    else:
-        logger.info("Step 3: Skipped — BES data or census not yet available.")
-        if mrp_shares_path.exists():
-            mrp_available = True
-            logger.info("  Using cached MRP shares from previous run.")
+    logger.info("Step 4: swing baseline")
+    swing_base = swing_model.baseline_shares()
 
-    # ── Step 4: ML swing model (optional — requires results_2024.csv) ────────
-    ml_available = False
-    results_path = DATA_DIR / "results_2024.csv"
-    ml_model_path = DATA_DIR / "ml_model.joblib"
-    ml_shares_path = PROCESSED_DIR / "ml_shares.parquet"
+    logger.info("Step 5: seat projections")
+    proj = project({"mrp": mrp_base, "swing": swing_base}, state, n_draws=n_draws or N_DRAWS)
 
-    if results_path.exists():
-        logger.info("Step 4: Running ML swing model …")
-        try:
-            from src.ml_model import predict_constituency_shares
-            predict_constituency_shares(estimates, force_retrain=(full and ml_model_path.exists()))
-            ml_available = True
-        except Exception as exc:
-            logger.warning("ML model failed: %s — continuing without.", exc)
-    else:
-        logger.info("Step 4: Skipped — results_2024.csv not yet available.")
-        if ml_shares_path.exists():
-            ml_available = True
-            logger.info("  Using cached ML shares from previous run.")
+    logger.info("Step 6: history")
+    history = save_history_entry(history_entry(proj, state, today, False, model_version()))
 
-    # ── Step 5: Monte Carlo seat projections ─────────────────────────────────
-    seat_projections = {}
-    marginals: list[dict] = []
-    seat_history_entry: dict | None = None
-    seat_probabilities: dict = {}
-    seat_shares: dict = {}
-    mc_n_draws: int | None = None
-
-    if mrp_available or ml_available:
-        logger.info("Step 5: Running Monte Carlo seat projections …")
-        try:
-            from src.seat_projector import project
-            proj_result = project(mrp_available=mrp_available, ml_available=ml_available)
-            seat_projections = proj_result["seat_projections"]
-            marginals = proj_result["marginals"]
-            seat_probabilities = proj_result.get("seat_probabilities") or {}
-            seat_shares = proj_result.get("seat_shares") or {}
-            mc_n_draws = proj_result.get("n_draws")
-
-            # Build seat history entry (weekly, keyed by ISO week)
-            iso_week = date.today().isocalendar()
-            week_key = f"{iso_week.year}-W{iso_week.week:02d}"
-            mrp_means = {p: v["mean"] for p, v in seat_projections.get("mrp", {}).items()}
-            ml_means = {p: v["mean"] for p, v in seat_projections.get("ml", {}).items()}
-            seat_history_entry = {
-                "week": week_key,
-                "mrp": mrp_means,
-                "ml": ml_means,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-        except Exception as exc:
-            logger.warning("Seat projector failed: %s — skipping projections.", exc)
-    else:
-        logger.info("Step 5: Skipped — no constituency-level shares available.")
-
-    # ── Step 6: Generate outputs ──────────────────────────────────────────────
-    logger.info("Step 6: Generating outputs …")
-    payload = generate(
-        seat_projections=seat_projections or None,
-        marginals=marginals or None,
-        seat_history_entry=seat_history_entry,
-        seat_probabilities=seat_probabilities or None,
-        seat_shares=seat_shares or None,
-        n_draws=mc_n_draws,
-    )
-
-    logger.info("=" * 60)
-    logger.info("Pipeline complete.")
-    logger.info("  Polls used: %d", payload["polls_used"])
-    logger.info("  Last poll: %s", payload["last_poll_date"])
-    if payload["seat_projections"]:
-        for model_name, proj in payload["seat_projections"].items():
-            lab = proj.get("lab", {})
-            con = proj.get("con", {})
-            logger.info(
-                "  %s: Lab %d [%d–%d], Con %d [%d–%d]",
-                model_name.upper(),
-                lab.get("mean", 0), lab.get("lo90", 0), lab.get("hi90", 0),
-                con.get("mean", 0), con.get("lo90", 0), con.get("hi90", 0),
-            )
+    logger.info("Step 7: outputs")
+    payload = generate(state, proj, history, model_version())
+    validate_outputs(payload, as_of=pd.Timestamp(today))
+    logger.info("Pipeline complete: %d polls, last poll %s", state.n_polls, state.last_poll_date)
+    return payload
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s  %(levelname)-7s  %(message)s",
-        datefmt="%H:%M:%S",
-    )
-
-    parser = argparse.ArgumentParser(description="UK Polling Model pipeline")
-    parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Force full refit from scratch (use monthly; default is incremental update)",
-    )
-    args = parser.parse_args()
-
-    run(full=args.full)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s  %(message)s",
+                        datefmt="%H:%M:%S")
+    ap = argparse.ArgumentParser(description="UK polling model pipeline")
+    ap.add_argument("--offline", action="store_true", help="use cached Wikipedia HTML")
+    ap.add_argument("--refit-mrp", action="store_true", help="refit the MRP (~10 min)")
+    ap.add_argument("--draws", type=int, default=None)
+    a = ap.parse_args()
+    run(offline=a.offline, refit_mrp=a.refit_mrp, n_draws=a.draws)

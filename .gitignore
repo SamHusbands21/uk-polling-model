@@ -25,12 +25,12 @@ data/*.pdf
 data/*.xlsx
 
 # Derived / rebuilt data files
-data/bes_2024.csv           # BES microdata (rebuilt by prepare_data.py)
-data/results_2024.csv       # HoC results (rebuilt by prepare_data.py)
-data/aggregator_state.pkl   # Rebuilt by pipeline
-data/mrp_coefficients.pkl   # Rebuilt by pipeline
-data/ml_model.joblib        # Rebuilt by pipeline
-data/census_2021.csv        # Rebuilt by src/census.py
+data/bes_2024.csv
+data/results_2024.csv
+data/aggregator_state.pkl
+data/mrp_coefficients.pkl
+data/ml_model.joblib
+data/census_2021.csv
 
 # Processed outputs (rebuilt automatically)
 data/processed/
@@ -50,3 +50,16 @@ output/
 # OS
 .DS_Store
 Thumbs.db
+
+# --- Nov 2026 overhaul ---
+# BES-derived files must never be committed (private data release only)
+data/raw/bes_*
+data/mrp_model.json
+data/raw/*_backup.csv
+data/raw/census_ew_p19wpc/
+data/raw/scotland_census/
+data/raw/wiki_polls_live.html
+# legacy artefacts
+data/ml_model.joblib
+data/mrp_coefficients.pkl
+_commit_msg.txt

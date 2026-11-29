@@ -1,75 +1,25 @@
 # Backlog
 
-Deferred work items for the UK polling model. Most recent first.
+Most recent first.
 
 ---
 
-## Pollster reputation weighting
+## Done: Nov 2026 overhaul (branch `overhaul/mrp-v2`)
 
-**Status:** DONE — shipped with hand-curated three-tier weighting
-(1.00 / 0.60 / 0.30). Implemented as `src/pollster_reputation.py` with
-tiers exported via `data/polling_predictions.json → pollster_reputation`
-and rendered on the site under "How It Works". Applied in both
-`_build_daily_grid` (per-poll weight) and `_estimate_house_effects`
-(reputation-weighted anchoring). Smoke test moved Green national from
-~13.1% to ~13.2% and preserved YouGov's correct +Green house effect.
+An audit found the published numbers were wrong in several independent ways. All fixed:
 
-**Why:** today's anchoring change made every pollster one vote in defining
-the "market centre". That's a principled default but it treats a transparent
-BPC-member pollster with a long, published track record (YouGov, Ipsos,
-Opinium) identically to a pollster with a short or opaque history (Omnisis,
-Merlin Strategy, Freshwater). We already know Omnisis is an outlier (Green
-HE +20 in recent runs) and that their polls drag the anchor with equal
-weight to YouGov's. Reputation weighting would correctly down-weight the
-noisy/opaque end of the market.
+- **Scraper.** It dropped ~80% of polls: "1%" was parsed as 100%, then filtered out. It also assigned years from `today` instead of the table heading. It now reads only year-headed tables and keeps an archive with `first_seen` dates.
+- **Seat projector.** It gave 32 phantom seats to Labour (NI seats and census-gap seats with all-zero shares, resolved by argmax to index 0). It never modelled Others, used single-poll noise as national uncertainty, and had no seat- or region-level error.
+- **"MRP".** It had no random effects. It trained on individual past vote but predicted with constituency vote share. BES respondents were matched on **2010-19** constituency codes (~10% matched) and **2014** age. 49 seats had Leave = 0.
+- **Census frame.** It assumed independent marginals, allocated by ward count, missed 14 English seats and used synthetic Scotland data.
+- **"XGBoost".** It never trained (the training columns were empty), so it silently ran uniform swing. It has been replaced by an honest proportional-swing benchmark.
+- **Aggregator.** `r / max(w, 1)` disabled sub-unit weights. Settings had been hand-tuned against the broken data and are now tuned by one-step-ahead error.
+- **CI.** Seat history never accumulated (`output/` is gitignored). An immutable cache pinned stale Wikipedia HTML. Errors were swallowed. The schedule was auto-disabled after 60 days without commits.
+- **.gitignore.** Inline comments meant `data/bes_2024.csv` was not actually ignored.
 
-**Scope sketch:**
+## Ideas
 
-1. Build a `POLLSTER_REPUTATION: dict[str, float]` table in
-   [src/aggregator.py](src/aggregator.py) (or a small
-   `src/pollster_reputation.py`), with weights on e.g. a 0.25-1.0 scale.
-   Inputs to the score (pick a couple, not all):
-   - BPC membership (yes / no).
-   - Historical mean absolute error vs the 2024 GE result (use
-     `data/results_2024.csv` as truth; can be computed one-off from the
-     final pre-election polls).
-   - Transparency: do they publish tables? methodology?
-   - Total polls contributed to the dataset (light reward for frequency,
-     with sqrt decay so weekly pollsters don't dominate again).
-2. Use the weight in two places:
-   - `_estimate_house_effects`: replace the uniform zero-mean anchor with
-     a reputation-weighted anchor. Each pollster's contribution to the
-     offset numerator and denominator gets multiplied by their reputation
-     weight. This is the main lever.
-   - `_build_daily_grid`: multiply each poll's existing
-     `sample_weight * recency_weight` by the pollster's reputation
-     weight. Secondary — lets the filter trust reputable pollsters more
-     directly in the E-step.
-3. Keep the default weight = 1.0 for any pollster not in the table
-   (conservative: no change for unknown pollsters).
-4. Log the weighted and unweighted Green latent side-by-side in the
-   smoke test so we can see the effect.
-
-**Expected impact:** Green latent moves up toward YouGov's signal (~17%)
-when YouGov gets weight 1.0 and Omnisis gets 0.3. Reform / Lab / Con also
-become marginally less sensitive to the single-pollster shocks that
-currently move them by a few tenths of a point.
-
-**Open questions to resolve before implementing:**
-
-- Where does the reputation data come from? Start with a hand-curated dict
-  based on BPC membership + 2024 accuracy. Can be upgraded later to a
-  learned weight from cross-validation, but don't go there first.
-- Should the weight be per-party (e.g. Opinium might be reliable for
-  Con/Lab but weak for Green specifically) or per-pollster? Start
-  per-pollster; per-party is more powerful but twice the calibration.
-- Risk: reputation weighting is a judgement call and can look politically
-  motivated. Write the methodology note on the website at the same time,
-  and publish the table — no hidden weights.
-
-**Files likely to change:**
-
-- [src/aggregator.py](src/aggregator.py) — new `POLLSTER_REPUTATION` dict,
-  update `_build_daily_grid` and `_estimate_house_effects`.
-- [polling.html](../sam_website/polling.html) (in sam_website) —
-  methodology note explaining the weights are used and where to see them.
+- Refresh the MRP when a newer BES wave (W31+) is released. This needs a new extract plus `--refit`.
+- Model Restore Britain separately once a BES wave includes it.
+- Per-party reputation weights (currently per firm).
+- Hierarchical seat-level error calibrated against 2024 MRP-vs-result errors (constants are currently documented choices).

@@ -53,9 +53,15 @@ POLLSTER_TIER_1: set[str] = {
 
 POLLSTER_TIER_2: set[str] = {
     "Find Out Now",
+    "Find Out Now/Electoral Calculus",
     "WeThink",
     "Focaldata",
     "JL Partners",
+    # Techne was previously demoted to Tier 3 because it appeared to be ~40%
+    # of the dataset. That was an artefact of a scraper bug that discarded
+    # most other polls (Nov 2026 audit); with the full poll set Techne is ~7%
+    # of polls, and any persistent lean is handled by its house effect.
+    "Techne",
 }
 
 POLLSTER_TIER_3: set[str] = {
@@ -63,22 +69,21 @@ POLLSTER_TIER_3: set[str] = {
     "Merlin Strategy",
     "Freshwater Strategy",
     "Lord Ashcroft Polls",
-    # Techne is BPC-accredited but demoted to Tier 3 because their weekly
-    # turnaround + sharp, persistent downward divergence from the wider
-    # market on Green (~8% mean vs ~15% BPC cohort) suggests a
-    # methodology that under-counts low-salience parties. The high poll
-    # volume (~40% of the dataset) means even a moderate bias dominates
-    # the filter, so they need both the reputation down-weight AND the
-    # volume cap in _build_daily_grid to stop overwhelming the signal.
-    "Techne",
+    # New / occasional / commissioned-only entrants (2025-26)
+    "Trajectory Partnership",
+    "Convergent Opinion",
+    "Good Growth Foundation",
+    "Stonehaven",
+    "Whitestone Insight",
+    "Stack Data Strategy",
 }
 
 TIER_WEIGHTS: dict[int, float] = {1: 1.00, 2: 0.60, 3: 0.30}
 
-# Fallback for pollsters that haven't been classified yet. Set to 1.0
-# (conservative) with a one-time warning so new entrants don't silently
-# slip into the feed with full Tier-1 weight and nobody notices.
-DEFAULT_WEIGHT: float = 1.00
+# Fallback for pollsters that haven't been classified yet: the LOWEST tier
+# weight (genuinely conservative: an unknown firm gets the least say), with a
+# one-time warning so new entrants get classified.
+DEFAULT_WEIGHT: float = TIER_WEIGHTS[3]
 
 _warned_unknown: set[str] = set()
 

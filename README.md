@@ -1,130 +1,68 @@
 # UK Political Polling Tracker
 
-A full UK electoral forecasting pipeline: Kalman-filter poll aggregator → MRP seat model → XGBoost swing benchmark → Monte Carlo seat projections.
+A GB general-election **nowcast** ("if an election were held today"):
 
-## Project structure
+Wikipedia polls → Kalman/EM poll aggregator → MRP and proportional-swing seat baselines → Monte Carlo seat projections → website bundle.
+
+Published at `polling.html` on the personal site; updated every Sunday by GitHub Actions.
+
+## Structure
 
 ```
-uk-polling-model/
-├── src/
-│   ├── scraper.py           # Wikipedia poll scraper
-│   ├── aggregator.py        # Kalman filter + EM house effects
-│   ├── census.py            # ONS Nomis API + IPF joint distribution
-│   ├── mrp.py               # MixedLM per party + poststratification
-│   ├── ml_model.py          # XGBoost constituency swing benchmark
-│   ├── seat_projector.py    # Monte Carlo 10k draws → seat distributions
-│   ├── generate_outputs.py  # Writes all JSON + PNG artefacts
-│   └── pipeline.py          # Orchestrates all steps end-to-end
-├── data/
-│   ├── bes_2024.csv         # BES microdata — download separately (see below)
-│   ├── results_2024.csv     # HoC Library 2024 results — download separately
-│   ├── census_2021.csv      # Written by census.py (auto-generated)
-│   └── aggregator_state.pkl # Kalman filter state (auto-generated)
-├── output/                  # Generated artefacts (copied to website data/)
-├── .github/workflows/
-│   └── polling_pipeline.yml # GitHub Actions weekly automation
-└── requirements.txt
+src/
+  scraper.py            Wikipedia national VI tables -> history/polls_archive.csv + polls.parquet
+  aggregator.py         Kalman smoother per party, EM house effects, as-of support, tuning
+  pollster_reputation.py  Hand-curated pollster tiers (weights 1.0 / 0.6 / 0.3)
+  prepare_data.py       BES W30 extract -> bes_2024.csv; HoC results + Leave % -> results_2024.csv
+  census.py             Census 2021 (E&W, ONS API) + 2022 (Scotland, NRS) -> 40-cell frame per seat
+  mrp.py                Multilevel logits (BinomialBayesMixedGLM) + turnout model + poststratification
+  swing_model.py        Proportional-swing baseline from 2024 results
+  seat_projector.py     Monte Carlo: national + systematic + regional + seat error, logit-shift calibration
+  generate_outputs.py   Website JSON/PNGs + validation gate
+  pipeline.py           Weekly run (fails loudly; never publishes partial output)
+  backfill.py           Rebuild weekly seat history with the current model, using as-of poll data
+history/                Tracked: seat_history.json, polls_archive.csv (committed by CI each week)
+tests/                  pytest (parser, Kalman, calibration, census frame, past-vote raking)
 ```
 
-## Quickstart
+## Running
 
 ```bash
 pip install -r requirements.txt
-
-# Phase 1 — poll tracker (no BES data needed)
-python -m src.scraper       # Scrape Wikipedia polling table
-python -m src.aggregator    # Run Kalman filter
-python -m src.generate_outputs  # Write polling_predictions.json + vote_share_trend.png
-
-# Phase 2 — census (run once; static data)
-python -m src.census        # Download ONS Nomis + run IPF
-
-# Phase 3+ — seat models (requires BES + results data)
-python -m src.mrp           # Fit MRP + poststratify
-python -m src.ml_model      # Train XGBoost swing model
-python -m src.seat_projector # Monte Carlo projections
-python -m src.generate_outputs  # Write full output bundle
-
-# Or run the full pipeline in one step:
-python -m src.pipeline
-python -m src.pipeline --full   # Force full refit from scratch
+python -m pytest -q tests
+python -m src.pipeline              # scrape, aggregate, project, write output/
+python -m src.pipeline --offline    # reuse cached Wikipedia HTML
+python -m src.backfill              # recompute weekly history (2,000 draws/week)
+python -m src.aggregator --tune     # re-run the aggregator tuning grid
+python -m src.mrp --refit           # refit MRP (~10 min)
+python -m src.mrp --validate        # blind 2024 validation
 ```
 
-## Data you need to provide manually
+## Structural data (one-off, not in git)
 
-### 1. BES 2024 microdata (`data/bes_2024.csv`)
+| File | Built by | Source |
+|---|---|---|
+| `data/bes_2024.csv` | `prepare_data.py` | BES Internet Panel W1-30 combined (`BES2024_W30_Panel_v30.1.dta`, registration required) |
+| `data/results_2024.csv` | `prepare_data.py` | HoC Library GE2024 results xlsx; Electoral Commission EU-ref counting areas |
+| `data/census_2021.csv` | `census.py` | ONS custom-dataset API (`p19wpc`), UK Data Service NRS tables |
+| `data/mrp_model.json` | `mrp.py --refit` | fitted coefficients + random effects |
 
-Apply (free) at [britishelectionstudy.com](https://www.britishelectionstudy.com/data-objects/panel-study-data/).
-Download the 2024 post-election panel wave (Wave 25) as CSV and save as `data/bes_2024.csv`.
+CI downloads these four files from a release in the private `uk-polling-data` repo (`polling-data-v2`). BES microdata must never be committed here (`.gitignore` covers it).
 
-Key columns used: respondent age, sex, education level, ethnicity, vote intention, recalled 2024 vote,
-Brexit vote, and Westminster constituency code (`pcon`). If your BES file uses different column names,
-update `BES_COL_MAP` in `src/mrp.py`.
+## Model summary
 
-### 2. HoC Library 2024 results (`data/results_2024.csv`)
-
-Download from the [House of Commons Library](https://commonslibrary.parliament.uk/research-briefings/cbp-10009/).
-The file should contain constituency-level results for 2017, 2019 and 2024, plus:
-- `pct_leave` — % Leave at the 2016 EU referendum
-- `pct_graduate` — % with degree-level education
-- `median_income` — median household income
-- `urban_rural` — urban/rural classification
-
-Expected column names are listed in `src/ml_model.py` (`PARTY_COLS`). Adjust if needed.
-
-## GitHub Actions automation
-
-The pipeline runs automatically every Sunday at 09:00 UTC. See `.github/workflows/polling_pipeline.yml`.
-
-### PAT setup (one-time)
-
-The workflow pushes outputs to the `SamHusbands21.github.io` website repo. To authorise this:
-
-1. Go to **GitHub → Settings → Developer Settings → Personal Access Tokens → Fine-grained tokens**
-2. Create a new token:
-   - Resource owner: `SamHusbands21`
-   - Repository access: Only `SamHusbands21.github.io`
-   - Permissions: **Contents → Read and Write**
-3. Copy the token value
-4. Go to the **`uk-polling-model` repo → Settings → Secrets and variables → Actions**
-5. Add a new secret: **Name** = `WEBSITE_DEPLOY_TOKEN`, **Value** = the token you copied
-
-The workflow will then automatically commit updated JSON and PNG files to `data/` in the website repo after each run.
-
-## Model architecture
-
-```
-Wikipedia polls  ──► scraper.py ──► aggregator.py (Kalman filter + EM)
-                                         │
-                                   ┌─────┴──────┐
-                          national estimates    covariance matrix
-                                   │                  │
-ONS Census ──► census.py ──► mrp.py (MRP) ──┐         │
-BES 2024                         │          │         │
-                           constituency   seat_projector.py
-results_2024.csv ──► ml_model.py  shares  (Monte Carlo 10k)
-                             │    │         │
-                             └────┘         │
-                                   generate_outputs.py
-                                   │
-                        ┌──────────┴──────────┐
-               polling_predictions.json    PNG charts
-               (with history arrays)      (trend, seats, comparison)
-```
-
-## Scotland & Wales
-
-- **Scotland (59 seats):** SNP model restricted to Scottish BES respondents and calibrated separately.
-  Non-SNP models include an `is_scotland` fixed effect. Scottish seats identified by `S`-prefix constituency codes.
-- **Wales (32 seats):** Plaid Cymru model restricted to Welsh respondents. Non-PC models include `is_wales`.
-  Welsh seats identified by `W`-prefix constituency codes.
-- **Northern Ireland (18 seats):** Excluded — different party system (Sinn Féin, DUP, Alliance etc.).
-  Total modelled seats: 632.
+- **Aggregator:** local-level Kalman smoother per party with house effects estimated by EM. Effects are anchored to a reputation-weighted, trimmed zero mean across pollsters. Process noise and house-effect half-life were tuned by one-step-ahead poll prediction error (see `TUNING_NOTES` in `aggregator.py`).
+- **MRP:** BES Wave 30 (May 2025), one binary multilevel logit per party, with random intercepts for region and constituency.
+  - Individual predictors: age, sex, degree, ethnicity, recalled 2024 vote.
+  - Area predictors: 2024 shares, Leave %, graduate %.
+  - A turnout model weights cells, calibrated to each seat's 2024 turnout.
+  - The frame is Census demographics × recalled 2024 vote, raked per seat to the seat's actual 2024 result.
+- **Swing benchmark:** each seat's 2024 result under proportional national swing.
+- **Seats:** 631 contested GB seats, plus the Speaker (fixed) and 18 NI seats (fixed), giving 650. Each Monte Carlo draw is calibrated to that draw's national shares by a per-party logit shift. Intervals are 90%.
 
 ## Limitations
 
-- Wikipedia scraping may break if the table structure changes
-- MRP binary models per party don't constrain shares to sum to 1 (row-normalised post-hoc)
-- XGBoost trained on only ~1,300 rows (2 elections × 650 seats)
-- 2021 Census demographics may be stale by the time of the next election
-- BES subsamples for Scotland/Wales are small; Scottish/Welsh regional models carry higher uncertainty
+- BES Wave 30 is from May 2025. Shifts in *who* supports each party since then are captured only through national calibration plus fixed demographic patterns.
+- Restore Britain and other new parties are folded into Others, because BES W30 predates them.
+- Northern Ireland is not modelled.
+- The Wikipedia page structure can change. The scraper fails loudly rather than publishing bad data.
