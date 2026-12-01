@@ -27,8 +27,13 @@ tests/                  pytest (parser, Kalman, calibration, census frame, past-
 
 ## Running
 
+Requires **Python 3.15**. Runtime dependencies are pinned in `requirements.txt`;
+`requirements-dev.txt` adds the test tools.
+
 ```bash
-pip install -r requirements.txt
+py -3.15 -m venv .venv                       # Windows; elsewhere: python3.15 -m venv .venv
+.venv\Scripts\activate                       # elsewhere: source .venv/bin/activate
+pip install -r requirements-dev.txt
 python -m pytest -q tests
 python -m src.pipeline              # scrape, aggregate, project, write output/
 python -m src.pipeline --offline    # reuse cached Wikipedia HTML
