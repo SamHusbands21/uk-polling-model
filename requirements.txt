@@ -1,13 +1,23 @@
-# Pinned to the versions the model was built and validated with (Nov 2026).
-# pandas 3.x changed datetime/map semantics and broke CI; bump deliberately
-# after running the test suite and a full pipeline locally.
-pandas==2.3.3
-numpy==2.0.2
-scipy==1.13.1
-requests==2.32.5
-lxml==5.3.0
-beautifulsoup4==4.12.3
-pyarrow==21.0.0
-matplotlib==3.9.4
-statsmodels==0.14.6
-pytest==8.4.2
+# Runtime dependencies for uk-polling-model.
+# Python 3.15. Pinned 2026-12-01 to the versions tested locally on 3.15.2:
+# full test suite (incl. data-dependent tests) + a full weekly pipeline run
+# whose website bundle was identical to the previous pandas 2.3 / Python 3.10
+# stack on the same scraped polls.
+#
+# pandas 3.x is required on 3.15 (no pandas 2.x wheels). It changed
+# datetime/map semantics and broke CI once before (see d1ad8cc), so still
+# bump pins deliberately: run the tests and `python -m src.pipeline --offline`
+# and compare output/ before committing.
+#
+#   pip install -r requirements.txt        # run the pipeline
+#   pip install -r requirements-dev.txt    # + test tools
+
+beautifulsoup4==4.15.0
+lxml==6.2.1
+matplotlib==3.11.2
+numpy==2.5.5
+pandas==3.1.2
+pyarrow==26.0.1
+requests==2.34.2
+scipy==1.18.1
+statsmodels==0.15.0

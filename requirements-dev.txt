@@ -1,0 +1,4 @@
+# Development / CI dependencies: everything in requirements.txt plus test tools.
+-r requirements.txt
+
+pytest==9.2.0
